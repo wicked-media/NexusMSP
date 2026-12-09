@@ -50,7 +50,7 @@ These routes authenticate through mechanisms other than the marker vocabulary, s
 | `/api/webhooks`, `/api/webhook-builder/*` | 8 | Admin dependency not in marker vocabulary / provider signature | Verify admin dependency on builder CRUD; verify signature checks on inbound webhooks |
 | `/api/pay/*`, `/api/magic-portal/*`, `/api/csat/*`, `/api/kiosk/*` | 11 | Payment/session capability tokens | Confirm each token grants exactly one object scope |
 | `/api/live-chat/agent`, `/api/status-board/*`, `/api/sms/webhook`, misc | remainder | Mixed (agent session, public board, provider signature) | Case-by-case review |
-| `/api/auth/preview-session` | 1 | Test-only preview bootstrap: `NEXUS_PREVIEW_BOOTSTRAP` plus a non-production runtime plus a loopback proxy peer; no browser credential, so the handler carries no `get_current_user` marker | `404` whenever either runtime gate is missing, `403` off loopback, `409` for an unconfigured or unknown account with no account creation, and an ordinary generation-bound token (`backend/tests/test_preview_session_bootstrap.py`) |
+| `/api/auth/preview-session` | 1 | Test-only preview bootstrap: `NEXUS_PREVIEW_BOOTSTRAP` plus a non-production runtime plus a loopback peer (topology check; the shipped image trusts forwarded headers); no browser credential, so the handler carries no `get_current_user` marker | `404` whenever either runtime gate is missing, `403` off loopback, `409` for an unconfigured or unknown account with no account creation, and an ordinary generation-bound token (`backend/tests/test_preview_session_bootstrap.py`) |
 
 ## Remaining work to close the checklist gate
 

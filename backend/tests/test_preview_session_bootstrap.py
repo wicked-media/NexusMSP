@@ -2,9 +2,10 @@
 
 The handoff exists because the preview proxy can drop the ``/auth/callback``
 query string. These tests pin what makes that acceptable: the route is inert
-unless a non-production runtime opts in *and* the caller is the loopback proxy,
-it never creates or elevates an account, the session it issues is an ordinary
-generation-bound Nexus token, and the response is never cached.
+unless a non-production runtime opts in *and* the peer it reports is loopback
+(a topology check, not caller authentication), it never creates or elevates an
+account, the session it issues is an ordinary generation-bound Nexus token, and
+the response is never cached.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ os.environ.setdefault("DB_NAME", "nexusops-tests")
 
 from app import auth as auth_module  # noqa: E402
 from app.auth import get_current_user  # noqa: E402
+from app.routers import audit_trail  # noqa: E402
 from app.routers import auth as auth_router  # noqa: E402
 from app.routers import preview_session  # noqa: E402
 from app.services import activity as activity_module  # noqa: E402
@@ -47,6 +49,17 @@ ACCOUNT = {
 }
 
 
+class _Cursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def sort(self, *_args):
+        return self
+
+    async def to_list(self, limit):
+        return self.rows[:limit]
+
+
 class _Collection:
     def __init__(self, rows=None):
         self.rows = [dict(row) for row in (rows or [])]
@@ -60,8 +73,11 @@ class _Collection:
     async def insert_one(self, row):
         self.rows.append(dict(row))
 
-    async def count_documents(self, query=None):
-        return len(self.rows)
+    def find(self, query=None, projection=None):
+        return _Cursor([
+            dict(row) for row in self.rows
+            if all(row.get(key) == value for key, value in (query or {}).items())
+        ])
 
 
 @pytest.fixture
@@ -69,6 +85,7 @@ def database(monkeypatch):
     fake = types.SimpleNamespace(
         users=_Collection([ACCOUNT]),
         activity_logs=_Collection(),
+        device_events=_Collection(),
     )
     monkeypatch.setattr(preview_session, "db", fake)
     # The canonical token resolver and the /auth/me route read accounts through
@@ -134,7 +151,7 @@ def test_a_production_runtime_refuses_even_with_the_flag_set(database, monkeypat
     assert excinfo.value.status_code == 404
 
 
-def test_a_forwarded_header_cannot_stand_in_for_the_loopback_peer(database):
+def test_the_peer_check_ignores_the_forwarded_header(database):
     request = _request(host="203.0.113.10", headers=(("x-forwarded-for", "127.0.0.1"),))
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(preview_session.issue_preview_session(request))
@@ -193,10 +210,46 @@ def test_issuance_is_recorded_for_review(database):
     assert entry["entity_id"] == PREVIEW_EMAIL
 
 
-def test_an_audit_outage_does_not_break_the_handoff(database, monkeypatch):
+def test_the_issued_entry_is_visible_in_the_admin_audit_trail(database, monkeypatch):
+    asyncio.run(preview_session.issue_preview_session(_request()))
+    monkeypatch.setattr(audit_trail, "db", database)
+
+    events = asyncio.run(audit_trail.get_events(
+        category=None,
+        severity=None,
+        user=None,
+        search="auth.preview_session_issued",
+        days=30,
+        limit=500,
+        current_user={"id": ACCOUNT["id"], "role": "admin", "email": PREVIEW_EMAIL},
+    ))
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["action"] == "auth.preview_session_issued"
+    assert event["category"] == "auth"
+    assert event["severity"] == "info"
+    assert event["user"] == ACCOUNT["name"]
+    assert event["target"] == PREVIEW_EMAIL
+    assert event["ip_address"] == "127.0.0.1"
+    assert event["source"] == "activity_log"
+
+
+def test_an_audit_outage_does_not_break_the_handoff(database, monkeypatch, caplog):
     async def explode(*_args, **_kwargs):
         raise RuntimeError("activity storage unavailable")
 
-    monkeypatch.setattr(preview_session, "log_activity", explode)
+    monkeypatch.setattr(database.activity_logs, "insert_one", explode)
     response = asyncio.run(preview_session.issue_preview_session(_request()))
     assert "token" in _body(response)
+    # The handoff survives a storage outage, but the outage is not silent and
+    # names the evidence that was lost at operator-visible severity.
+    warnings = [
+        record for record in caplog.records
+        if record.name == "app.services.activity" and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "auth.preview_session_issued" in message
+    assert ACCOUNT["id"] in message
+    assert "RuntimeError" in message

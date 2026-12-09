@@ -89,7 +89,7 @@ def test_login_route_returns_stable_429_contract(monkeypatch):
         return None
 
     monkeypatch.setattr(auth, "consume_login_attempt", blocked)
-    monkeypatch.setattr(auth, "_log_auth_event", audit_noop)
+    monkeypatch.setattr(auth, "log_auth_activity", audit_noop)
 
     with pytest.raises(HTTPException) as caught:
         asyncio.run(auth.login(

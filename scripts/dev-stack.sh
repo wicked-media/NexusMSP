@@ -355,7 +355,10 @@ if not token:
 user = call("/api/auth/me", token=token)
 # The handoff is the bare callback path: the preview proxy can drop a query
 # string, and AuthCallbackPage exchanges the path for its session server-side.
-write_private(signin_path, "/auth/callback")
+# A path is not a secret, so this file is written plainly beside the protected
+# credentials file.
+with open(signin_path, "w") as handle:
+    handle.write("/auth/callback")
 print(f"[dev-stack] preview account ready: {user.get('email')} ({user.get('role')})")
 PY
 then

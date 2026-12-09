@@ -1,5 +1,4 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
-from typing import Optional
 from datetime import datetime, timezone
 import base64
 import hashlib
@@ -18,7 +17,7 @@ from app.auth import (
     user_is_active,
     verify_password,
 )
-from app.services.activity import log_activity
+from app.services.activity import log_auth_activity, log_activity
 from app.services.request_throttling import (
     LoginRateLimitExceeded,
     clear_login_attempts,
@@ -27,35 +26,6 @@ from app.services.request_throttling import (
 from app.models import *
 
 router = APIRouter()
-
-
-async def _log_auth_event(
-    request: Request,
-    action: str,
-    email: str,
-    *,
-    user: Optional[dict] = None,
-    details: str,
-) -> None:
-    """Record authentication evidence without ever disrupting sign-in."""
-    actor = user or {"id": "anonymous", "name": "Unauthenticated user"}
-    metadata = {
-        "ip_address": request.client.host if request.client else None,
-        "user_agent": request.headers.get("user-agent", "")[:256],
-    }
-    try:
-        await log_activity(
-            actor,
-            action,
-            "authentication",
-            email.lower(),
-            email.lower(),
-            details,
-            metadata=metadata,
-        )
-    except Exception:
-        # Audit storage availability must not create an authentication outage.
-        pass
 
 
 def _totp_code(secret_b32: str, counter: int) -> str:
@@ -142,7 +112,7 @@ async def login(credentials: UserLogin, request: Request):
     try:
         await consume_login_attempt(request, credentials.email)
     except LoginRateLimitExceeded as exc:
-        await _log_auth_event(
+        await log_auth_activity(
             request,
             "auth.login_throttled",
             credentials.email,
@@ -156,7 +126,7 @@ async def login(credentials: UserLogin, request: Request):
 
     user_doc = await db.users.find_one({"email": credentials.email}, {"_id": 0})
     if not user_doc or not verify_password(credentials.password, user_doc.get('password_hash', '')):
-        await _log_auth_event(
+        await log_auth_activity(
             request,
             "auth.login_failed",
             credentials.email,
@@ -164,7 +134,7 @@ async def login(credentials: UserLogin, request: Request):
         )
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user_is_active(user_doc):
-        await _log_auth_event(
+        await log_auth_activity(
             request,
             "auth.login_blocked",
             user_doc["email"],
@@ -179,7 +149,7 @@ async def login(credentials: UserLogin, request: Request):
     )
     if two_factor:
         if not credentials.two_factor_code:
-            await _log_auth_event(
+            await log_auth_activity(
                 request,
                 "auth.mfa_challenge",
                 user_doc["email"],
@@ -188,7 +158,7 @@ async def login(credentials: UserLogin, request: Request):
             )
             return {"requires_2fa": True, "email": user_doc["email"]}
         if not _valid_totp(two_factor.get("secret", ""), credentials.two_factor_code.strip()):
-            await _log_auth_event(
+            await log_auth_activity(
                 request,
                 "auth.mfa_failed",
                 user_doc["email"],
@@ -211,7 +181,7 @@ async def login(credentials: UserLogin, request: Request):
     # API when the user opens the checklist.
     user_doc.pop("technician_onboarding", None)
     user_doc['avatar'] = cache_busted_avatar_url(user_doc.get('avatar'))
-    await _log_auth_event(
+    await log_auth_activity(
         request,
         "auth.login_success",
         user_doc["email"],
@@ -238,7 +208,7 @@ async def revoke_all_sessions(request: Request, current_user: dict = Depends(get
     on its next use.
     """
     session_version = await revoke_all_user_sessions(current_user.get("id"))
-    await _log_auth_event(
+    await log_auth_activity(
         request,
         "auth.sessions_revoked",
         str(current_user.get("email") or ""),
