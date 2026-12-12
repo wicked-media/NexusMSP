@@ -111,6 +111,10 @@ ACTIVITY_ROWS = [
     {"id": "log-ticket-other", "entity_type": "ticket", "entity_id": "t2", "action": "ticket_updated", "timestamp": "2026-12-11T05:15:00+00:00"},
     {"id": "log-device-own", "entity_type": "device", "entity_id": "d1", "action": "device_renamed", "created_at": "2026-12-11T01:00:00+00:00"},
     {"id": "log-device-other", "entity_type": "device", "entity_id": "d2", "action": "device_renamed", "timestamp": "2026-12-11T05:30:00+00:00"},
+    # Routine sign-ins are the newest rows, so they would lead the feed.
+    {"id": "log-signin", "client_id": "client-a", "action": "auth.login_success", "created_at": "2026-12-11T07:00:00+00:00"},
+    {"id": "log-signin-tenant", "action": "auth.login_success", "timestamp": "2026-12-11T07:30:00+00:00"},
+    {"id": "log-mfa-challenge", "client_id": "client-a", "action": "auth.mfa_challenge", "created_at": "2026-12-11T07:15:00+00:00"},
 ]
 
 
@@ -159,6 +163,7 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
     assert "log-b" not in ids
     assert "log-ticket-other" not in ids
     assert "log-device-other" not in ids
+    assert {"log-signin", "log-signin-tenant", "log-mfa-challenge"}.isdisjoint(ids)
     # Both legacy time fields are normalised into one sortable value.
     assert all(entry["timestamp"] for entry in result["recent_activity"])
 
@@ -180,6 +185,9 @@ def test_global_administrator_sees_every_activity_row(monkeypatch):
         "log-metadata",
         "log-device-own",
     ]
+    # A routine sign-in must not push real work out of the feed.
+    assert "log-signin" not in [entry["id"] for entry in result["recent_activity"]]
+    assert "log-signin-tenant" not in [entry["id"] for entry in result["recent_activity"]]
 
 
 def test_unassigned_technician_sees_no_activity(monkeypatch):

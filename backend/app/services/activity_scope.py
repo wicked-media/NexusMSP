@@ -22,6 +22,10 @@ from app.services.scope_permissions import (
 ACTIVITY_TIME_FIELDS = ("created_at", "timestamp")
 TICKET_ID_LIMIT = 1000
 DEVICE_ID_LIMIT = 2000
+# A successful sign-in writes one row per session.  Those rows are routine
+# evidence, not operational work, so the dashboard feeds hide them.  The Audit
+# Trail reads ``activity_logs`` on its own path and keeps every one of them.
+ROUTINE_SIGN_IN_ACTIONS = ("auth.login_success", "auth.mfa_challenge")
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -46,6 +50,11 @@ def activity_time(row: dict) -> datetime:
     return datetime.min.replace(tzinfo=timezone.utc)
 
 
+def routine_sign_in_filter() -> dict:
+    """Exclude routine sign-in rows from a dashboard activity feed."""
+    return {"action": {"$nin": list(ROUTINE_SIGN_IN_ACTIONS)}}
+
+
 def activity_scope_query(
     user: dict,
     ticket_ids: list[str],
@@ -57,11 +66,12 @@ def activity_scope_query(
     ``metadata.client_id``, a ``client`` entity reference, or a ticket or
     device reference the caller may already read.  A row with no provable
     client stays hidden from a restricted technician.  A site-limited viewer
-    also needs a provable site.
+    also needs a provable site.  Routine sign-in rows are hidden for every
+    viewer because they would push real work out of the short feed.
     """
     scope = effective_scope(user)
     if scope["mode"] == "all":
-        return tenant_scoped_query(user)
+        return tenant_scoped_query(user, routine_sign_in_filter())
 
     client_ids = scope["client_ids"]
     branches: list[dict] = [
@@ -74,7 +84,7 @@ def activity_scope_query(
     if device_ids:
         branches.append({"entity_type": "device", "entity_id": {"$in": device_ids}})
 
-    clauses: list[dict] = [{"$or": branches}]
+    clauses: list[dict] = [{"$or": branches}, routine_sign_in_filter()]
     if scope["site_ids"]:
         # An activity row with no provable site stays hidden from a
         # site-limited technician, matching every other scoped read.
