@@ -22,10 +22,33 @@ from app.services.scope_permissions import (
 ACTIVITY_TIME_FIELDS = ("created_at", "timestamp")
 TICKET_ID_LIMIT = 1000
 DEVICE_ID_LIMIT = 2000
-# A successful sign-in writes one row per session.  Those rows are routine
-# evidence, not operational work, so the dashboard feeds hide them.  The Audit
-# Trail reads ``activity_logs`` on its own path and keeps every one of them.
-ROUTINE_SIGN_IN_ACTIONS = ("auth.login_success", "auth.mfa_challenge")
+# Routine rows are machine or sign-in evidence, not operational work.  A
+# short feed fills with them and real work drops out of view, so the dashboard
+# feeds hide them.  The Audit Trail reads ``activity_logs`` on its own path and
+# keeps every one of them.  A failed action is never routine: a failed sync or
+# a failed, throttled or blocked sign-in stays in the feed.
+ROUTINE_ACTIVITY_ACTIONS = (
+    # A successful sign-in writes one row per session; MFA is a step in it.
+    "auth.login_success",
+    "auth.mfa_challenge",
+    # The preview harness mints a session every time it boots.
+    "auth.preview_session_issued",
+    # The client portal writes a row on every customer sign-in and sign-out.
+    "portal_login_succeeded",
+    "portal_login_mfa_challenge",
+    "secure_link_login_succeeded",
+    "portal_logout",
+    # One remote session writes authorise, connect and disconnect rows; the
+    # connect row is the one that tells an operator a session happened.
+    "remote_authorised",
+    "remote_disconnect",
+    # The agent reports device inventory at most once an hour per device.
+    "agent_check_in",
+    # The core index rebuild is platform maintenance, not client work.
+    "core_relationships_rebuilt",
+    # A provider sync that succeeds is expected; the failed sync stays.
+    "proxmox_inventory_synced",
+)
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -50,9 +73,9 @@ def activity_time(row: dict) -> datetime:
     return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def routine_sign_in_filter() -> dict:
-    """Exclude routine sign-in rows from a dashboard activity feed."""
-    return {"action": {"$nin": list(ROUTINE_SIGN_IN_ACTIONS)}}
+def routine_activity_filter() -> dict:
+    """Exclude routine, non-operational rows from a dashboard activity feed."""
+    return {"action": {"$nin": list(ROUTINE_ACTIVITY_ACTIONS)}}
 
 
 def activity_scope_query(
@@ -66,12 +89,13 @@ def activity_scope_query(
     ``metadata.client_id``, a ``client`` entity reference, or a ticket or
     device reference the caller may already read.  A row with no provable
     client stays hidden from a restricted technician.  A site-limited viewer
-    also needs a provable site.  Routine sign-in rows are hidden for every
-    viewer because they would push real work out of the short feed.
+    also needs a provable site.  Routine rows such as sign-ins, agent
+    check-ins and successful syncs are hidden for every viewer because they
+    would push real work out of the short feed.
     """
     scope = effective_scope(user)
     if scope["mode"] == "all":
-        return tenant_scoped_query(user, routine_sign_in_filter())
+        return tenant_scoped_query(user, routine_activity_filter())
 
     client_ids = scope["client_ids"]
     branches: list[dict] = [
@@ -84,7 +108,7 @@ def activity_scope_query(
     if device_ids:
         branches.append({"entity_type": "device", "entity_id": {"$in": device_ids}})
 
-    clauses: list[dict] = [{"$or": branches}, routine_sign_in_filter()]
+    clauses: list[dict] = [{"$or": branches}, routine_activity_filter()]
     if scope["site_ids"]:
         # An activity row with no provable site stays hidden from a
         # site-limited technician, matching every other scoped read.

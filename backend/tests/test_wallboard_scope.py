@@ -130,9 +130,19 @@ def _database():
             {"id": "log-ticket-other", "entity_type": "ticket", "entity_id": "t2", "action": "ticket_updated", "timestamp": "2026-12-11T05:15:00+00:00"},
             {"id": "log-device-own", "entity_type": "device", "entity_id": "d1", "action": "device_renamed", "created_at": "2026-12-11T01:00:00+00:00"},
             {"id": "log-device-other", "entity_type": "device", "entity_id": "d2", "action": "device_renamed", "timestamp": "2026-12-11T05:30:00+00:00"},
-            # Routine sign-ins are the newest rows, so they would lead the feed.
+            # Routine rows are the newest, so they would lead the feed.
             {"id": "log-signin", "client_id": "client-a", "site_id": "site-1", "action": "auth.login_success", "created_at": "2026-12-11T07:00:00+00:00"},
             {"id": "log-signin-tenant", "action": "auth.login_success", "timestamp": "2026-12-11T07:30:00+00:00"},
+            {"id": "log-preview-session", "client_id": "client-a", "site_id": "site-1", "action": "auth.preview_session_issued", "created_at": "2026-12-11T07:40:00+00:00"},
+            {"id": "log-remote-authorised", "entity_type": "device", "entity_id": "d1", "action": "remote_authorised", "created_at": "2026-12-11T07:45:00+00:00"},
+            {"id": "log-remote-disconnect", "entity_type": "device", "entity_id": "d1", "action": "remote_disconnect", "created_at": "2026-12-11T07:50:00+00:00"},
+            {"id": "log-agent-check-in", "entity_type": "device", "entity_id": "d1", "action": "agent_check_in", "created_at": "2026-12-11T07:55:00+00:00"},
+            {"id": "log-proxmox-synced", "client_id": "client-a", "action": "proxmox_inventory_synced", "created_at": "2026-12-11T08:00:00+00:00"},
+            {"id": "log-portal-signin", "entity_type": "client_portal", "entity_id": "client-a", "action": "portal_login_succeeded", "created_at": "2026-12-11T08:20:00+00:00"},
+            # A remote session is one row; a failed sync and a failed sign-in stay.
+            {"id": "log-remote-connected", "entity_type": "device", "entity_id": "d1", "action": "remote_connected", "created_at": "2026-12-11T08:05:00+00:00"},
+            {"id": "log-sync-failed", "client_id": "client-a", "action": "proxmox_inventory_sync_failed", "created_at": "2026-12-11T08:10:00+00:00"},
+            {"id": "log-login-failed", "action": "auth.login_failed", "created_at": "2026-12-11T08:15:00+00:00"},
         ]),
     )
 
@@ -173,6 +183,8 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
 
     ids = [entry["id"] for entry in data["recent_activity"]]
     assert ids == [
+        "log-sync-failed",
+        "log-remote-connected",
         "log-a2",
         "log-a",
         "log-client-entity",
@@ -180,13 +192,22 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
         "log-metadata",
         "log-device-own",
     ]
-    assert "log-tenant" not in ids
     assert "log-b" not in ids
     assert "log-ticket-other" not in ids
     assert "log-device-other" not in ids
-    # A routine sign-in must not push real work out of the panel.
-    assert "log-signin" not in ids
-    assert "log-signin-tenant" not in ids
+    # Routine rows must not push real work out of the panel.
+    for hidden in (
+        "log-tenant",
+        "log-signin",
+        "log-signin-tenant",
+        "log-preview-session",
+        "log-remote-authorised",
+        "log-remote-disconnect",
+        "log-agent-check-in",
+        "log-proxmox-synced",
+        "log-portal-signin",
+    ):
+        assert hidden not in ids
 
 
 def test_site_limited_technician_sees_only_their_site(monkeypatch):
@@ -214,17 +235,17 @@ def test_global_administrator_sees_every_client(monkeypatch):
     assert data["tickets"]["resolved_today"] == 2
     assert data["devices"]["enrolled"] == 3
     assert data["devices"]["active_alerts"] == 3
-    assert [entry["id"] for entry in data["recent_activity"]] == [
-        "log-tenant",
+    ids = [entry["id"] for entry in data["recent_activity"]]
+    assert ids == [
+        "log-login-failed",
+        "log-sync-failed",
+        "log-remote-connected",
         "log-device-other",
         "log-ticket-other",
         "log-b",
         "log-a2",
         "log-a",
-        "log-client-entity",
-        "log-ticket",
     ]
-    assert "log-signin-tenant" not in [entry["id"] for entry in data["recent_activity"]]
     assert data["technicians"][0]["work_item"] == "ticket:t-999"
 
 

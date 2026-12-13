@@ -111,11 +111,50 @@ ACTIVITY_ROWS = [
     {"id": "log-ticket-other", "entity_type": "ticket", "entity_id": "t2", "action": "ticket_updated", "timestamp": "2026-12-11T05:15:00+00:00"},
     {"id": "log-device-own", "entity_type": "device", "entity_id": "d1", "action": "device_renamed", "created_at": "2026-12-11T01:00:00+00:00"},
     {"id": "log-device-other", "entity_type": "device", "entity_id": "d2", "action": "device_renamed", "timestamp": "2026-12-11T05:30:00+00:00"},
-    # Routine sign-ins are the newest rows, so they would lead the feed.
+    # Routine rows are the newest, so they would lead the feed.  A row that
+    # names a client proves the filter, not the attribution rule.
     {"id": "log-signin", "client_id": "client-a", "action": "auth.login_success", "created_at": "2026-12-11T07:00:00+00:00"},
     {"id": "log-signin-tenant", "action": "auth.login_success", "timestamp": "2026-12-11T07:30:00+00:00"},
     {"id": "log-mfa-challenge", "client_id": "client-a", "action": "auth.mfa_challenge", "created_at": "2026-12-11T07:15:00+00:00"},
+    {"id": "log-preview-session", "client_id": "client-a", "action": "auth.preview_session_issued", "created_at": "2026-12-11T07:40:00+00:00"},
+    {"id": "log-remote-authorised", "entity_type": "device", "entity_id": "d1", "action": "remote_authorised", "created_at": "2026-12-11T07:45:00+00:00"},
+    {"id": "log-remote-disconnect", "entity_type": "device", "entity_id": "d1", "action": "remote_disconnect", "created_at": "2026-12-11T07:50:00+00:00"},
+    {"id": "log-agent-check-in", "entity_type": "device", "entity_id": "d1", "action": "agent_check_in", "created_at": "2026-12-11T07:55:00+00:00"},
+    {"id": "log-proxmox-synced", "client_id": "client-a", "action": "proxmox_inventory_synced", "created_at": "2026-12-11T08:00:00+00:00"},
+    {"id": "log-portal-signin", "entity_type": "client_portal", "entity_id": "client-a", "action": "portal_login_succeeded", "created_at": "2026-12-11T08:20:00+00:00"},
+    # A remote session is one row; a failed sync and a failed sign-in stay.
+    {"id": "log-remote-connected", "entity_type": "device", "entity_id": "d1", "action": "remote_connected", "created_at": "2026-12-11T08:05:00+00:00"},
+    {"id": "log-sync-failed", "client_id": "client-a", "action": "proxmox_inventory_sync_failed", "created_at": "2026-12-11T08:10:00+00:00"},
+    {"id": "log-login-failed", "action": "auth.login_failed", "created_at": "2026-12-11T08:15:00+00:00"},
 ]
+
+HIDDEN_ACTIONS = (
+    "auth.login_success",
+    "auth.mfa_challenge",
+    "auth.preview_session_issued",
+    "portal_login_succeeded",
+    "portal_login_mfa_challenge",
+    "secure_link_login_succeeded",
+    "portal_logout",
+    "remote_authorised",
+    "remote_disconnect",
+    "agent_check_in",
+    "core_relationships_rebuilt",
+    "proxmox_inventory_synced",
+)
+
+HIDDEN_IDS = {
+    "log-tenant",
+    "log-signin",
+    "log-signin-tenant",
+    "log-mfa-challenge",
+    "log-preview-session",
+    "log-remote-authorised",
+    "log-remote-disconnect",
+    "log-agent-check-in",
+    "log-proxmox-synced",
+    "log-portal-signin",
+}
 
 
 def _database():
@@ -152,6 +191,8 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
 
     ids = [entry["id"] for entry in result["recent_activity"]]
     assert ids == [
+        "log-sync-failed",
+        "log-remote-connected",
         "log-a-timestamp",
         "log-a",
         "log-client-entity",
@@ -159,11 +200,10 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
         "log-metadata",
         "log-device-own",
     ]
-    assert "log-tenant" not in ids
+    assert HIDDEN_IDS.isdisjoint(ids)
     assert "log-b" not in ids
     assert "log-ticket-other" not in ids
     assert "log-device-other" not in ids
-    assert {"log-signin", "log-signin-tenant", "log-mfa-challenge"}.isdisjoint(ids)
     # Both legacy time fields are normalised into one sortable value.
     assert all(entry["timestamp"] for entry in result["recent_activity"])
 
@@ -173,8 +213,11 @@ def test_global_administrator_sees_every_activity_row(monkeypatch):
 
     result = asyncio.run(control_plane.control_plane_overview(ADMIN))
 
-    assert [entry["id"] for entry in result["recent_activity"]] == [
-        "log-tenant",
+    ids = [entry["id"] for entry in result["recent_activity"]]
+    assert ids == [
+        "log-login-failed",
+        "log-sync-failed",
+        "log-remote-connected",
         "log-device-other",
         "log-ticket-other",
         "log-b",
@@ -185,9 +228,57 @@ def test_global_administrator_sees_every_activity_row(monkeypatch):
         "log-metadata",
         "log-device-own",
     ]
-    # A routine sign-in must not push real work out of the feed.
-    assert "log-signin" not in [entry["id"] for entry in result["recent_activity"]]
-    assert "log-signin-tenant" not in [entry["id"] for entry in result["recent_activity"]]
+    # Routine rows must not push real work out of the feed.
+    assert HIDDEN_IDS.isdisjoint(ids)
+
+
+def test_only_routine_rows_are_hidden_and_failures_stay_visible():
+    """The hidden list must name routine rows only, never a failure."""
+    from app.services.activity_scope import ROUTINE_ACTIVITY_ACTIONS
+
+    assert set(ROUTINE_ACTIVITY_ACTIONS) == set(HIDDEN_ACTIONS)
+    for kept in (
+        "auth.login_failed",
+        "auth.login_blocked",
+        "auth.login_throttled",
+        "auth.mfa_failed",
+        "auth.sessions_revoked",
+        "remote_connected",
+        "proxmox_inventory_sync_failed",
+        # A failed or blocked portal sign-in is evidence, not noise.
+        "portal_login_failed",
+        "portal_login_blocked",
+        # A person runs the contract billing sync from the Contracts page.
+        "recurring_invoice_synced",
+        "ticket_updated",
+    ):
+        assert kept not in ROUTINE_ACTIVITY_ACTIONS
+
+
+def test_person_started_contract_billing_sync_stays_visible():
+    """Only a person starts the contract sync, so its row is work, not noise.
+
+    ``log_activity`` writes it with a contract reference and no client, so the
+    routine filter must keep it in the tenant feed.  A restricted technician
+    still misses it: that is attribution, not this filter.
+    """
+    from app.services.activity_scope import recent_scoped_activity
+
+    database = SimpleNamespace(activity_logs=_Collection([
+        {
+            "id": "log-recurring-synced",
+            "entity_type": "contract",
+            "entity_id": "contract-1",
+            "action": "recurring_invoice_synced",
+            "metadata": {"recurring_invoice_id": "ri-1"},
+            "created_at": "2026-12-11T09:00:00+00:00",
+        },
+        {"id": "log-signin", "action": "auth.login_success", "created_at": "2026-12-11T09:05:00+00:00"},
+    ]))
+
+    rows = asyncio.run(recent_scoped_activity(database, ADMIN, limit=8))
+
+    assert [row["id"] for row in rows] == ["log-recurring-synced"]
 
 
 def test_unassigned_technician_sees_no_activity(monkeypatch):
