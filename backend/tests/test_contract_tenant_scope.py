@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import re
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +28,7 @@ LOCAL_TECH = {
     "client_scope_mode": "restricted",
     "client_scope_ids": ["client-a"],
 }
-ALLOWED_OPERATORS = {"$in", "$exists", "$ne", "$regex", "$nin"}
+ALLOWED_OPERATORS = {"$in", "$exists", "$nin", "$gte", "$lte"}
 
 
 def _value(row: dict, path: str):
@@ -63,9 +63,10 @@ def _matches(row: dict, query: dict | None) -> bool:
                 return False
             if "$exists" in expected and (_value(row, key) is not None) != bool(expected["$exists"]):
                 return False
-            if "$ne" in expected and actual == expected["$ne"]:
+            # Dates are stored as ISO strings, so a text compare orders them.
+            if "$gte" in expected and (actual is None or str(actual) < str(expected["$gte"])):
                 return False
-            if "$regex" in expected and not re.match(expected["$regex"], str(actual or "")):
+            if "$lte" in expected and (actual is None or str(actual) > str(expected["$lte"])):
                 return False
             continue
         if actual != expected:
@@ -116,7 +117,6 @@ def _db(contracts, clients=None, activity=None):
         tickets=_Collection([]),
         devices=_Collection([]),
         activity_logs=_Collection(activity or []),
-        scope_denials=_Collection(),
     )
 
 
@@ -183,6 +183,29 @@ def test_tenant_bound_technician_sees_only_their_tenants_contract_work():
     rows = asyncio.run(recent_scoped_activity(database, TENANT_TECH, limit=8))
 
     assert [row["id"] for row in rows] == ["log-own", "log-own-line-item"]
+
+
+def test_contract_lists_stay_in_the_tenant(monkeypatch):
+    """The list, summary and renewal reads hide another tenant's contract rows."""
+    soon = (datetime.now(timezone.utc) + timedelta(days=10)).strftime("%Y-%m-%d")
+    database = _db(
+        contracts=[
+            {"id": "contract-own", "client_id": "client-a", "tenant_id": "tenant-a", "name": "Own", "status": "active", "value": 1000, "end_date": soon},
+            {"id": "contract-foreign", "client_id": "client-a", "tenant_id": "tenant-b", "name": "Foreign", "status": "active", "value": 9999, "end_date": soon},
+            {"id": "contract-legacy", "client_id": "client-a", "name": "Legacy", "status": "active", "value": 5000, "end_date": soon},
+        ]
+    )
+    monkeypatch.setattr(contracts_router, "db", database)
+
+    listed = asyncio.run(contracts_router.get_contracts(None, None, TENANT_TECH))
+    assert [row["id"] for row in listed] == ["contract-own"]
+
+    summary = asyncio.run(contracts_router.get_contracts_summary(TENANT_TECH))
+    assert summary["total_active"] == 1
+    assert summary["total_value"] == 1000
+
+    alerts = asyncio.run(contracts_router.get_renewal_alerts(TENANT_TECH))
+    assert {alert["contract_id"] for alert in alerts} == {"contract-own"}
 
 
 def test_new_contract_records_the_clients_tenant(monkeypatch):
