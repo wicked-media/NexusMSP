@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import uuid
 from app.database import db
 from app.auth import get_current_user
+from app.services.scope_permissions import platform_tenant_id
 
 router = APIRouter()
 
@@ -81,6 +82,7 @@ async def complete_step(session_id: str, step_num: int, data: dict, current_user
             "tier": step_data.get("tier", "standard"),
             "status": "active",
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "tenant_id": platform_tenant_id(current_user),
             "onboarded": True,
             "onboarding_id": session_id,
         }
@@ -127,7 +129,7 @@ async def complete_step(session_id: str, step_num: int, data: dict, current_user
     elif step_num == 4:
         client_id = session.get("client_id")
         if step_data.get("create_contract"):
-            client = await db.clients.find_one({"id": client_id}, {"_id": 0, "name": 1})
+            client = await db.clients.find_one({"id": client_id}, {"_id": 0, "name": 1, "tenant_id": 1})
             contract_type = {
                 "managed": "managed_services",
                 "co_managed": "managed_services",
@@ -147,6 +149,7 @@ async def complete_step(session_id: str, step_num: int, data: dict, current_user
                 "id": str(uuid.uuid4())[:8],
                 "client_id": client_id,
                 "client_name": (client or {}).get("name", ""),
+                "tenant_id": str((client or {}).get("tenant_id") or platform_tenant_id(current_user)),
                 "name": step_data.get("contract_name", "Service Agreement"),
                 "contract_type": contract_type,
                 "type": contract_type,  # compatibility with existing client widgets

@@ -5,7 +5,7 @@ import uuid
 from app.database import db
 from app.auth import get_current_user
 from app.services.activity import log_activity
-from app.services.scope_permissions import assert_client_scope, assert_global_scope, assert_record_scope, scoped_query
+from app.services.scope_permissions import assert_client_scope, assert_global_scope, assert_record_scope, assert_tenant_record_scope, platform_tenant_id, scoped_query, tenant_scoped_query
 from app.models import *
 
 router = APIRouter()
@@ -24,7 +24,8 @@ async def _ensure_contract_types():
 
 
 async def _contract_or_404(contract_id: str, current_user: dict) -> dict:
-    return await assert_record_scope(
+    """Load a contract inside the caller's tenant and client boundary."""
+    return await assert_tenant_record_scope(
         current_user,
         db.contracts,
         contract_id,
@@ -34,13 +35,16 @@ async def _contract_or_404(contract_id: str, current_user: dict) -> dict:
 
 
 async def _line_item_or_404(item_id: str, current_user: dict) -> dict:
-    return await assert_record_scope(
+    """Load a line item through its contract's tenant and client boundary."""
+    item = await assert_record_scope(
         current_user,
         db.line_items,
         item_id,
         operation="contract.line_item.access",
         resource_name="Line item",
     )
+    await _contract_or_404(str(item.get("contract_id") or ""), current_user)
+    return item
 
 @router.get("/contract-types")
 async def list_contract_types(include_inactive: bool = False, current_user: dict = Depends(get_current_user)):
@@ -256,10 +260,21 @@ async def get_contract(contract_id: str, current_user: dict = Depends(get_curren
 @router.post("/contracts", response_model=Contract)
 async def create_contract(contract_data: ContractCreate, current_user: dict = Depends(get_current_user)):
     await assert_client_scope(current_user, contract_data.client_id, operation="contract.create")
-    client = await db.clients.find_one({"id": contract_data.client_id}, {"_id": 0})
+    # A tenant-bound technician may only use a client inside their tenant.  The
+    # client owns the tenant the contract belongs to; a legacy client with no
+    # marker keeps the creating tenant.
+    client = None
+    if contract_data.client_id:
+        client = await db.clients.find_one(
+            tenant_scoped_query(current_user, {"id": contract_data.client_id}),
+            {"_id": 0},
+        )
+        if not client:
+            raise HTTPException(status_code=404, detail="Client not found")
     client_name = client['name'] if client else None
+    tenant_id = str((client or {}).get("tenant_id") or platform_tenant_id(current_user))
     
-    contract = Contract(**contract_data.model_dump(), client_name=client_name)
+    contract = Contract(**contract_data.model_dump(), client_name=client_name, tenant_id=tenant_id)
     doc = contract.model_dump()
     doc['created_at'] = doc['created_at'].isoformat()
     await db.contracts.insert_one(doc)
@@ -268,9 +283,20 @@ async def create_contract(contract_data: ContractCreate, current_user: dict = De
 @router.put("/contracts/{contract_id}")
 async def update_contract(contract_id: str, contract_data: dict, current_user: dict = Depends(get_current_user)):
     existing = await _contract_or_404(contract_id, current_user)
+    updates = dict(contract_data)
+    # The tenant is server-derived and never rewritten by a request body.
+    updates.pop("tenant_id", None)
     if "client_id" in contract_data and contract_data["client_id"] != existing.get("client_id"):
         await assert_client_scope(current_user, contract_data["client_id"], operation="contract.reassign")
-    result = await db.contracts.update_one({"id": contract_id}, {"$set": contract_data})
+        # A contract cannot move to a client outside the caller's tenant.
+        client = await db.clients.find_one(
+            tenant_scoped_query(current_user, {"id": contract_data["client_id"]}),
+            {"_id": 0, "tenant_id": 1},
+        )
+        if not client:
+            raise HTTPException(status_code=404, detail="Client not found")
+        updates["tenant_id"] = str(client.get("tenant_id") or platform_tenant_id(current_user))
+    result = await db.contracts.update_one({"id": contract_id}, {"$set": updates})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Contract not found")
     return {"message": "Contract updated"}
