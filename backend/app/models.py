@@ -349,6 +349,7 @@ class Contract(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     client_id: Optional[str] = None
     client_name: Optional[str] = None
+    tenant_id: Optional[str] = None
     name: str
     contract_type: str = "managed_services"
     billing_frequency: str = "monthly"

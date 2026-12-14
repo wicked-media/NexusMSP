@@ -5,7 +5,7 @@ import uuid
 from app.database import db
 from app.auth import get_current_user
 from app.services.activity import log_activity
-from app.services.scope_permissions import assert_client_scope, assert_global_scope, assert_record_scope, scoped_query
+from app.services.scope_permissions import assert_client_scope, assert_global_scope, assert_record_scope, assert_tenant_record_scope, platform_tenant_id, scoped_query, tenant_scoped_query
 from app.models import *
 
 router = APIRouter()
@@ -24,7 +24,8 @@ async def _ensure_contract_types():
 
 
 async def _contract_or_404(contract_id: str, current_user: dict) -> dict:
-    return await assert_record_scope(
+    """Load a contract inside the caller's tenant and client boundary."""
+    return await assert_tenant_record_scope(
         current_user,
         db.contracts,
         contract_id,
@@ -33,14 +34,28 @@ async def _contract_or_404(contract_id: str, current_user: dict) -> dict:
     )
 
 
+async def _client_in_tenant_or_404(client_id: str, current_user: dict, projection: dict | None = None) -> dict:
+    """Load a client inside the caller's tenant; a missing or foreign client is a 404."""
+    client = await db.clients.find_one(
+        tenant_scoped_query(current_user, {"id": client_id}),
+        projection or {"_id": 0},
+    )
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
 async def _line_item_or_404(item_id: str, current_user: dict) -> dict:
-    return await assert_record_scope(
+    """Load a line item through its contract's tenant and client boundary."""
+    item = await assert_record_scope(
         current_user,
         db.line_items,
         item_id,
         operation="contract.line_item.access",
         resource_name="Line item",
     )
+    await _contract_or_404(str(item.get("contract_id") or ""), current_user)
+    return item
 
 @router.get("/contract-types")
 async def list_contract_types(include_inactive: bool = False, current_user: dict = Depends(get_current_user)):
@@ -116,7 +131,7 @@ async def get_contracts(
     if status:
         query["status"] = status
     
-    contracts = await db.contracts.find(scoped_query(current_user, query), {"_id": 0}).to_list(1000)
+    contracts = await db.contracts.find(tenant_scoped_query(current_user, scoped_query(current_user, query)), {"_id": 0}).to_list(1000)
     for c in contracts:
         if isinstance(c.get('created_at'), str):
             c['created_at'] = datetime.fromisoformat(c['created_at'])
@@ -129,10 +144,10 @@ async def get_renewal_alerts(current_user: dict = Depends(get_current_user)):
     alerts = []
     for days, urgency in [(30, "critical"), (60, "warning"), (90, "info")]:
         cutoff = (now + timedelta(days=days)).isoformat()
-        contracts = await db.contracts.find(scoped_query(current_user, {
+        contracts = await db.contracts.find(tenant_scoped_query(current_user, scoped_query(current_user, {
             "status": "active",
             "end_date": {"$lte": cutoff, "$gte": now.isoformat()}
-        }), {"_id": 0}).to_list(100)
+        })), {"_id": 0}).to_list(100)
         for c in contracts:
             end = c.get("end_date", "")
             if end:
@@ -163,7 +178,7 @@ async def get_renewal_alerts(current_user: dict = Depends(get_current_user)):
 async def get_contracts_summary(current_user: dict = Depends(get_current_user)):
     """Get contracts summary with value and SLA tier breakdown"""
     now = datetime.now(timezone.utc)
-    active = await db.contracts.find(scoped_query(current_user, {"status": "active"}), {"_id": 0}).to_list(1000)
+    active = await db.contracts.find(tenant_scoped_query(current_user, scoped_query(current_user, {"status": "active"})), {"_id": 0}).to_list(1000)
     total_value = sum(c.get("value", 0) for c in active)
     expiring_30 = sum(1 for c in active if c.get("end_date") and c["end_date"] <= (now + timedelta(days=30)).isoformat() and c["end_date"] >= now.isoformat())
     expiring_60 = sum(1 for c in active if c.get("end_date") and c["end_date"] <= (now + timedelta(days=60)).isoformat() and c["end_date"] >= now.isoformat())
@@ -256,10 +271,12 @@ async def get_contract(contract_id: str, current_user: dict = Depends(get_curren
 @router.post("/contracts", response_model=Contract)
 async def create_contract(contract_data: ContractCreate, current_user: dict = Depends(get_current_user)):
     await assert_client_scope(current_user, contract_data.client_id, operation="contract.create")
-    client = await db.clients.find_one({"id": contract_data.client_id}, {"_id": 0})
-    client_name = client['name'] if client else None
+    # The client owns the tenant; a client with no marker keeps the creating tenant.
+    client = await _client_in_tenant_or_404(contract_data.client_id, current_user) if contract_data.client_id else None
+    client_name = (client or {}).get("name")
+    tenant_id = str((client or {}).get("tenant_id") or platform_tenant_id(current_user))
     
-    contract = Contract(**contract_data.model_dump(), client_name=client_name)
+    contract = Contract(**contract_data.model_dump(), client_name=client_name, tenant_id=tenant_id)
     doc = contract.model_dump()
     doc['created_at'] = doc['created_at'].isoformat()
     await db.contracts.insert_one(doc)
@@ -268,9 +285,16 @@ async def create_contract(contract_data: ContractCreate, current_user: dict = De
 @router.put("/contracts/{contract_id}")
 async def update_contract(contract_id: str, contract_data: dict, current_user: dict = Depends(get_current_user)):
     existing = await _contract_or_404(contract_id, current_user)
+    updates = dict(contract_data)
+    # The tenant is server-derived and never rewritten by a request body.
+    updates.pop("tenant_id", None)
     if "client_id" in contract_data and contract_data["client_id"] != existing.get("client_id"):
         await assert_client_scope(current_user, contract_data["client_id"], operation="contract.reassign")
-    result = await db.contracts.update_one({"id": contract_id}, {"$set": contract_data})
+        client = await _client_in_tenant_or_404(
+            contract_data["client_id"], current_user, {"_id": 0, "tenant_id": 1}
+        )
+        updates["tenant_id"] = str(client.get("tenant_id") or platform_tenant_id(current_user))
+    result = await db.contracts.update_one({"id": contract_id}, {"$set": updates})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Contract not found")
     return {"message": "Contract updated"}

@@ -22,6 +22,7 @@ from app.services.action_permissions import (
     ACTION_PERMISSION_IDS,
     evaluate_action_permission,
 )
+from app.services.activity_scope import recent_scoped_activity
 from app.services.core_relationships import core_integrity_snapshot, core_schema
 from app.services.event_backbone import event_backbone_health
 from app.services.m365_provider_visibility import (
@@ -628,32 +629,35 @@ def _normalise_action_options(template: dict, raw_options) -> tuple[dict, list[s
     return output, missing
 
 
-async def _recent_activity(current_user: dict) -> list[dict]:
-    """Return activity only when it can be tied to an allowed client.
+CONTROL_PLANE_ACTIVITY_PROJECTION = {
+    "_id": 0,
+    "id": 1,
+    "action": 1,
+    "entity_type": 1,
+    "entity_name": 1,
+    "description": 1,
+    "user_name": 1,
+    "user_email": 1,
+    "timestamp": 1,
+    "created_at": 1,
+}
 
-    Older activity records without a client reference deliberately do not show
-    to restricted technicians: attribution is safer than guessing from a
-    mutable name or a related object at read time.
+
+async def _recent_activity(current_user: dict) -> list[dict]:
+    """Return activity only when it can be tied to the caller's clients.
+
+    Most activity rows carry no top-level ``client_id``.  The shared
+    attribution rule also accepts ``metadata.client_id``, a ``client`` entity
+    reference, or a ticket, device or contract reference the caller may already
+    read, so a restricted technician does not see an empty panel.  A row with
+    no provable client stays hidden.
     """
-    query = tenant_scoped_query(
+    rows = await recent_scoped_activity(
+        db,
         current_user,
-        scoped_query(current_user, {}, site_field=None),
+        limit=12,
+        projection=CONTROL_PLANE_ACTIVITY_PROJECTION,
     )
-    rows = await db.activity_logs.find(
-        query,
-        {
-            "_id": 0,
-            "id": 1,
-            "action": 1,
-            "entity_type": 1,
-            "entity_name": 1,
-            "description": 1,
-            "user_name": 1,
-            "user_email": 1,
-            "timestamp": 1,
-            "created_at": 1,
-        },
-    ).sort([("timestamp", -1), ("created_at", -1)]).limit(12).to_list(12)
     return [
         {
             **row,

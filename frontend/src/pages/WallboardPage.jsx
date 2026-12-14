@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import HeroTile from "@/components/HeroTile";
 import OperationalPageHeader from "@/components/OperationalPageHeader";
+import { activityLabel } from "@/lib/activityLabels";
 import { Activity, AlertTriangle, BellRing, CheckCircle2, CircleAlert, Clock3, ExternalLink, Gauge, Loader2, Monitor, Radio, RefreshCw, ServerCog, Ticket, UsersRound, Wifi, WifiOff, Zap } from "lucide-react";
 
 const PRIORITY_STYLES = {
@@ -43,10 +44,6 @@ function initials(name) {
   return String(name || "Nexus User").split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 }
 
-function formatActivity(activity) {
-  return activity?.message || activity?.description || activity?.action || activity?.event_type || activity?.type || "Recorded operational activity";
-}
-
 function formatActivityTime(activity) {
   const raw = activity?.timestamp || activity?.created_at || activity?.ts;
   const date = raw ? new Date(raw) : null;
@@ -54,8 +51,11 @@ function formatActivityTime(activity) {
 }
 
 export default function WallboardPage() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const navigate = useNavigate();
+  // The raw action name is diagnostic evidence. A technician reading the wall
+  // from across the room needs the plain label, not the machine name.
+  const showRawAction = Boolean(user?.is_admin || user?.role === "admin");
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -152,7 +152,7 @@ export default function WallboardPage() {
         <div className="space-y-4 xl:col-span-5">
           <Card className="border-border/70 bg-card/70"><CardHeader className="border-b border-border/60 bg-muted/20 px-5 py-4"><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-cyan-300">Managed asset health</p><CardTitle className="mt-1 flex items-center gap-2 text-base"><ServerCog className="h-4 w-4 text-cyan-300" />Infrastructure pulse</CardTitle></CardHeader><CardContent className="grid gap-4 p-5 sm:grid-cols-[150px_1fr]"><div className="relative mx-auto flex h-36 w-36 items-center justify-center rounded-full" style={{ background: `conic-gradient(${availabilityColor} ${Math.max(0, Math.min(100, availability)) * 3.6}deg, rgba(113,113,122,0.18) 0deg)` }}><div className="flex h-[112px] w-[112px] flex-col items-center justify-center rounded-full bg-card"><span className="text-2xl font-bold">{devices.availability_pct == null ? "N/A" : `${devices.availability_pct}%`}</span><span className="mt-1 text-[9px] uppercase tracking-wider text-muted-foreground">Availability</span></div></div><div className="grid content-center grid-cols-2 gap-3"><div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] p-3"><Wifi className="h-4 w-4 text-emerald-300" /><p className="mt-2 text-xl font-bold">{devices.online || 0}</p><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Agent online</p></div><div className="rounded-xl border border-red-500/20 bg-red-500/[0.05] p-3"><WifiOff className="h-4 w-4 text-red-300" /><p className="mt-2 text-xl font-bold">{devices.offline || 0}</p><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Agent offline</p></div><div className="col-span-2 rounded-xl border border-border/60 bg-muted/20 p-3 text-xs text-muted-foreground"><span className="font-semibold text-foreground">{devices.enrolled || 0}</span> enrolled endpoints • <span className="font-semibold text-foreground">{devices.unmonitored || 0}</span> inventory-only assets</div></div>{Number(devices.active_alerts || 0) > 0 && <button type="button" onClick={() => navigate("/alert-rules")} className="sm:col-span-2 flex items-center gap-2 rounded-xl border border-amber-500/20 bg-amber-500/[0.055] p-3 text-left text-xs text-amber-200 transition hover:bg-amber-500/[0.1]"><BellRing className="h-4 w-4 shrink-0 animate-pulse text-amber-300" /><span><strong>{devices.active_alerts} active alert{devices.active_alerts === 1 ? "" : "s"}</strong><span className="text-amber-200/70"> — open the alert rules engine to review policy coverage.</span></span></button>}</CardContent></Card>
 
-          <Card className="border-border/70 bg-card/70"><CardHeader className="border-b border-border/60 bg-muted/20 px-5 py-4"><div className="flex items-center justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-violet-300">Recorded audit</p><CardTitle className="mt-1 flex items-center gap-2 text-base"><Activity className="h-4 w-4 text-violet-300" />Recent operational activity</CardTitle></div><Button size="sm" variant="ghost" onClick={() => navigate("/audit-trail")}>Audit trail</Button></div></CardHeader><CardContent className="p-0"><div className="divide-y divide-border/50">{recentActivity.slice(0, 5).map((activity, index) => <div key={activity.id || `${activity.timestamp}-${index}`} className="flex gap-3 px-5 py-3"><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-violet-300" /><div className="min-w-0"><p className="truncate text-sm">{formatActivity(activity)}</p><p className="mt-0.5 text-[11px] text-muted-foreground">{formatActivityTime(activity)}</p></div></div>)}{recentActivity.length === 0 && <p className="px-5 py-8 text-center text-sm text-muted-foreground">No recorded operational activity is available yet.</p>}</div></CardContent></Card>
+          <Card className="border-border/70 bg-card/70"><CardHeader className="border-b border-border/60 bg-muted/20 px-5 py-4"><div className="flex items-center justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-violet-300">Recorded audit</p><CardTitle className="mt-1 flex items-center gap-2 text-base"><Activity className="h-4 w-4 text-violet-300" />Recent operational activity</CardTitle></div><Button size="sm" variant="ghost" onClick={() => navigate("/audit-trail")}>Audit trail</Button></div></CardHeader><CardContent className="p-0"><div className="divide-y divide-border/50">{recentActivity.slice(0, 5).map((activity, index) => <div key={activity.id || `${activity.timestamp}-${index}`} className="flex gap-3 px-5 py-3" data-testid="wallboard-activity-row"><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-violet-300" /><div className="min-w-0 flex-1"><p className="truncate text-sm">{activityLabel(activity)}</p><div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground"><span>{formatActivityTime(activity)}</span>{showRawAction && activity.action && <span className="rounded border border-border/60 bg-muted/30 px-1.5 py-px font-mono text-[10px]" data-testid="wallboard-raw-action">{activity.action}</span>}</div></div></div>)}{recentActivity.length === 0 && <p className="px-5 py-8 text-center text-sm text-muted-foreground">No recorded operational activity is available yet.</p>}</div></CardContent></Card>
         </div>
       </section>
 

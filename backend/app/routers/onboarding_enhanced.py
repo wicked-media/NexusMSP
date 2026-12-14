@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 from app.database import db
 from app.auth import get_current_user
+from app.services.scope_permissions import platform_tenant_id
 from app.services.activity import log_activity, ticket_audit
 import uuid
 
@@ -198,6 +199,7 @@ async def create_session(data: dict, current_user: dict = Depends(get_current_us
         doc["client_name"] = data["client_name"]
     if data.get("priority"):
         doc["priority"] = data["priority"]
+    doc["tenant_id"] = str((linked_client or {}).get("tenant_id") or platform_tenant_id(current_user))
     doc["owner_id"] = current_user.get("id") or current_user.get("email") or ""
     doc["last_activity_by_id"] = doc["owner_id"]
     if data.get("tags"):
@@ -318,6 +320,7 @@ async def save_step(session_id: str, step_key: str, data: dict, current_user: di
 
 async def _handle_step_side_effects(session_id: str, session: dict, step_key: str, step_data: dict, user_name: str):
     now = datetime.now(timezone.utc).isoformat()
+    session_tenant = str(session.get("tenant_id") or "").strip()
 
     if step_key == "company_profile":
         client_id = session.get("client_id") or f"CLT-{uuid.uuid4().hex[:6].upper()}"
@@ -342,6 +345,8 @@ async def _handle_step_side_effects(session_id: str, session: dict, step_key: st
             "onboarded": False,
             "onboarding_id": session_id,
         }
+        if session_tenant:
+            client["tenant_id"] = session_tenant
         if session.get("client_id"):
             await db.clients.update_one({"id": client_id}, {"$set": client})
         else:
@@ -401,6 +406,8 @@ async def _handle_step_side_effects(session_id: str, session: dict, step_key: st
     elif step_key == "contracts_billing":
         client_id = session.get("client_id")
         if step_data.get("create_contract"):
+            client = await db.clients.find_one({"id": client_id}, {"_id": 0, "tenant_id": 1})
+            contract_tenant = str((client or {}).get("tenant_id") or session_tenant).strip()
             contract = {
                 "id": f"CTR-{uuid.uuid4().hex[:6].upper()}",
                 "client_id": client_id,
@@ -418,6 +425,8 @@ async def _handle_step_side_effects(session_id: str, session: dict, step_key: st
                 "status": "active",
                 "created_at": now,
             }
+            if contract_tenant:
+                contract["tenant_id"] = contract_tenant
             await db.contracts.insert_one(contract)
 
 

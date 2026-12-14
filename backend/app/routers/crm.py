@@ -707,10 +707,12 @@ async def convert_proposal_to_contract(proposal_id: str, current_user: dict = De
     }.get(str(p.get("contract_term") or "12_months"), 365)
 
     # Create contract
+    client = await db.clients.find_one({"id": client_id}, {"_id": 0, "tenant_id": 1})
     contract = {
         "id": f"contract-{uuid.uuid4().hex[:8]}",
         "client_id": client_id,
         "client_name": p.get("client_name"),
+        "tenant_id": str((client or {}).get("tenant_id") or platform_tenant_id(current_user)),
         "name": p.get("title", ""),
         "description": p.get("scope_of_work") or p.get("summary") or p.get("description", ""),
         "value": p.get("total", 0),

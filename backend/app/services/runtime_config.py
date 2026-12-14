@@ -16,7 +16,7 @@ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 ACCEPTANCE_DATABASE_PREFIX = "nexus_acceptance_"
 
 
-def _environment_flag_enabled(name: str) -> bool:
+def environment_flag_enabled(name: str) -> bool:
     return str(os.environ.get(name) or "").strip().lower() in _TRUE_VALUES
 
 
@@ -36,7 +36,7 @@ def acceptance_environment_enabled() -> bool:
     disposable, externally reachable API environment and enables stricter
     database safeguards.
     """
-    return _environment_flag_enabled("NEXUS_TEST_ENVIRONMENT")
+    return environment_flag_enabled("NEXUS_TEST_ENVIRONMENT")
 
 
 def dotenv_loading_enabled() -> bool:
