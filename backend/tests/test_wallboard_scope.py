@@ -113,6 +113,12 @@ def _database():
             {"id": "d2", "client_id": "client-b", "site_id": "site-2", "status": "online", "agent_version": "2.0"},
             {"id": "d3", "client_id": "client-a", "site_id": "site-2", "status": "offline", "agent_version": "2.0"},
         ]),
+        # A contract carries a client, not a site.  Site-limited viewers stay
+        # without contract rows because the site is not provable.
+        contracts=_Collection([
+            {"id": "contract-a", "client_id": "client-a"},
+            {"id": "contract-b", "client_id": "client-b"},
+        ]),
         predictive_alerts=_Collection([
             {"id": "a1", "device_id": "d1", "status": "active"},
             {"id": "a2", "device_id": "d2", "status": "active"},
@@ -130,6 +136,9 @@ def _database():
             {"id": "log-ticket-other", "entity_type": "ticket", "entity_id": "t2", "action": "ticket_updated", "timestamp": "2026-12-11T05:15:00+00:00"},
             {"id": "log-device-own", "entity_type": "device", "entity_id": "d1", "action": "device_renamed", "created_at": "2026-12-11T01:00:00+00:00"},
             {"id": "log-device-other", "entity_type": "device", "entity_id": "d2", "action": "device_renamed", "timestamp": "2026-12-11T05:30:00+00:00"},
+            # Contract billing work names a contract, which proves the client.
+            {"id": "log-contract-a", "entity_type": "contract", "entity_id": "contract-a", "action": "recurring_invoice_synced", "created_at": "2026-12-11T09:00:00+00:00"},
+            {"id": "log-contract-b", "entity_type": "contract", "entity_id": "contract-b", "action": "recurring_invoice_created", "timestamp": "2026-12-11T09:10:00+00:00"},
             # Routine rows are the newest, so they would lead the feed.
             {"id": "log-signin", "client_id": "client-a", "site_id": "site-1", "action": "auth.login_success", "created_at": "2026-12-11T07:00:00+00:00"},
             {"id": "log-signin-tenant", "action": "auth.login_success", "timestamp": "2026-12-11T07:30:00+00:00"},
@@ -174,8 +183,9 @@ def test_restricted_technician_sees_only_their_client_wallboard(monkeypatch):
 def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients(monkeypatch):
     """Legacy rows without a top-level client_id must still reach the panel.
 
-    The client is provable from metadata, a client entity, or a ticket or
-    device reference in scope.  Rows with no provable client stay hidden.
+    The client is provable from metadata, a client entity, or a ticket,
+    device or contract reference in scope.  Rows with no provable client stay
+    hidden.
     """
     monkeypatch.setattr(wallboard, "db", _database())
 
@@ -183,6 +193,7 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
 
     ids = [entry["id"] for entry in data["recent_activity"]]
     assert ids == [
+        "log-contract-a",
         "log-sync-failed",
         "log-remote-connected",
         "log-a2",
@@ -190,8 +201,8 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
         "log-client-entity",
         "log-ticket",
         "log-metadata",
-        "log-device-own",
     ]
+    assert "log-contract-b" not in ids
     assert "log-b" not in ids
     assert "log-ticket-other" not in ids
     assert "log-device-other" not in ids
@@ -237,14 +248,14 @@ def test_global_administrator_sees_every_client(monkeypatch):
     assert data["devices"]["active_alerts"] == 3
     ids = [entry["id"] for entry in data["recent_activity"]]
     assert ids == [
+        "log-contract-b",
+        "log-contract-a",
         "log-login-failed",
         "log-sync-failed",
         "log-remote-connected",
         "log-device-other",
         "log-ticket-other",
         "log-b",
-        "log-a2",
-        "log-a",
     ]
     assert data["technicians"][0]["work_item"] == "ticket:t-999"
 

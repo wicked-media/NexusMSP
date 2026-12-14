@@ -22,6 +22,7 @@ from app.services.scope_permissions import (
 ACTIVITY_TIME_FIELDS = ("created_at", "timestamp")
 TICKET_ID_LIMIT = 1000
 DEVICE_ID_LIMIT = 2000
+CONTRACT_ID_LIMIT = 1000
 # Routine rows are machine or sign-in evidence, not operational work.  A
 # short feed fills with them and real work drops out of view, so the dashboard
 # feeds hide them.  The Audit Trail reads ``activity_logs`` on its own path and
@@ -82,12 +83,13 @@ def activity_scope_query(
     user: dict,
     ticket_ids: list[str],
     device_ids: list[str],
+    contract_ids: list[str],
 ) -> dict:
     """Scope activity evidence to records the caller can attribute to a client.
 
     A row counts as in scope when its client is provable from ``client_id``,
-    ``metadata.client_id``, a ``client`` entity reference, or a ticket or
-    device reference the caller may already read.  A row with no provable
+    ``metadata.client_id``, a ``client`` entity reference, or a ticket, device
+    or contract reference the caller may already read.  A row with no provable
     client stays hidden from a restricted technician.  A site-limited viewer
     also needs a provable site.  Routine rows such as sign-ins, agent
     check-ins and successful syncs are hidden for every viewer because they
@@ -107,6 +109,12 @@ def activity_scope_query(
         branches.append({"entity_type": "ticket", "entity_id": {"$in": ticket_ids}})
     if device_ids:
         branches.append({"entity_type": "device", "entity_id": {"$in": device_ids}})
+    if contract_ids:
+        # Billing work names a contract and no client.  A contract reference
+        # proves the client the work belongs to, whether the row points at the
+        # contract itself or at one of its billing inclusions.
+        branches.append({"entity_type": "contract", "entity_id": {"$in": contract_ids}})
+        branches.append({"metadata.contract_id": {"$in": contract_ids}})
 
     clauses: list[dict] = [{"$or": branches}, routine_activity_filter()]
     if scope["site_ids"]:
@@ -129,22 +137,24 @@ def activity_scope_query(
 async def visible_reference_ids(
     database: Any,
     user: dict,
-) -> tuple[list[str], list[str]]:
-    """Return the IDs of the tickets and devices inside the caller's access.
+) -> tuple[list[str], list[str], list[str]]:
+    """Return the ticket, device and contract IDs inside the caller's access.
 
     A global viewer reads every activity row, so the extra ID read is only
     needed to attribute the legacy rows of a restricted technician.
     """
     if effective_scope(user)["mode"] == "all":
-        return [], []
+        return [], [], []
     query = tenant_scoped_query(user, scoped_query(user, {}))
-    ticket_rows, device_rows = await asyncio.gather(
+    ticket_rows, device_rows, contract_rows = await asyncio.gather(
         database.tickets.find(query, {"_id": 0, "id": 1}).to_list(TICKET_ID_LIMIT),
         database.devices.find(query, {"_id": 0, "id": 1}).to_list(DEVICE_ID_LIMIT),
+        database.contracts.find(query, {"_id": 0, "id": 1}).to_list(CONTRACT_ID_LIMIT),
     )
     return (
         [row.get("id") for row in ticket_rows if row.get("id")],
         [row.get("id") for row in device_rows if row.get("id")],
+        [row.get("id") for row in contract_rows if row.get("id")],
     )
 
 
@@ -156,8 +166,8 @@ async def recent_scoped_activity(
     projection: dict | None = None,
 ) -> list[dict]:
     """Return the newest activity rows the caller can attribute to a client."""
-    ticket_ids, device_ids = await visible_reference_ids(database, user)
-    query = activity_scope_query(user, ticket_ids, device_ids)
+    ticket_ids, device_ids, contract_ids = await visible_reference_ids(database, user)
+    query = activity_scope_query(user, ticket_ids, device_ids, contract_ids)
     fields = projection if projection is not None else {"_id": 0}
     rows: dict[str, dict] = {}
     for field in ACTIVITY_TIME_FIELDS:

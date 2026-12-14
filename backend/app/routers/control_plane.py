@@ -648,9 +648,9 @@ async def _recent_activity(current_user: dict) -> list[dict]:
 
     Most activity rows carry no top-level ``client_id``.  The shared
     attribution rule also accepts ``metadata.client_id``, a ``client`` entity
-    reference, or a ticket or device reference the caller may already read, so
-    a restricted technician does not see an empty panel.  A row with no
-    provable client stays hidden.
+    reference, or a ticket, device or contract reference the caller may already
+    read, so a restricted technician does not see an empty panel.  A row with
+    no provable client stays hidden.
     """
     rows = await recent_scoped_activity(
         db,

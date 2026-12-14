@@ -111,6 +111,9 @@ ACTIVITY_ROWS = [
     {"id": "log-ticket-other", "entity_type": "ticket", "entity_id": "t2", "action": "ticket_updated", "timestamp": "2026-12-11T05:15:00+00:00"},
     {"id": "log-device-own", "entity_type": "device", "entity_id": "d1", "action": "device_renamed", "created_at": "2026-12-11T01:00:00+00:00"},
     {"id": "log-device-other", "entity_type": "device", "entity_id": "d2", "action": "device_renamed", "timestamp": "2026-12-11T05:30:00+00:00"},
+    # Contract billing work names a contract, which proves the client.
+    {"id": "log-contract-a", "entity_type": "contract", "entity_id": "contract-a", "action": "recurring_invoice_synced", "created_at": "2026-12-11T09:00:00+00:00"},
+    {"id": "log-contract-b", "entity_type": "contract", "entity_id": "contract-b", "action": "recurring_invoice_created", "timestamp": "2026-12-11T09:10:00+00:00"},
     # Routine rows are the newest, so they would lead the feed.  A row that
     # names a client proves the filter, not the attribution rule.
     {"id": "log-signin", "client_id": "client-a", "action": "auth.login_success", "created_at": "2026-12-11T07:00:00+00:00"},
@@ -169,6 +172,10 @@ def _database():
             {"id": "d1", "client_id": "client-a", "status": "online"},
             {"id": "d2", "client_id": "client-b", "status": "online"},
         ]),
+        contracts=_Collection([
+            {"id": "contract-a", "client_id": "client-a"},
+            {"id": "contract-b", "client_id": "client-b"},
+        ]),
         invoices=_Collection(),
         m365_tenants=_Collection(),
         m365_users=_Collection(),
@@ -182,8 +189,9 @@ def _database():
 def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients(monkeypatch):
     """Legacy rows without a top-level client_id must still reach the overview.
 
-    The client is provable from metadata, a client entity, or a ticket or
-    device reference in scope.  Rows with no provable client stay hidden.
+    The client is provable from metadata, a client entity, or a ticket,
+    device or contract reference in scope.  Rows with no provable client stay
+    hidden.
     """
     monkeypatch.setattr(control_plane, "db", _database())
 
@@ -191,6 +199,7 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
 
     ids = [entry["id"] for entry in result["recent_activity"]]
     assert ids == [
+        "log-contract-a",
         "log-sync-failed",
         "log-remote-connected",
         "log-a-timestamp",
@@ -200,6 +209,7 @@ def test_restricted_technician_sees_activity_they_can_attribute_to_their_clients
         "log-metadata",
         "log-device-own",
     ]
+    assert "log-contract-b" not in ids
     assert HIDDEN_IDS.isdisjoint(ids)
     assert "log-b" not in ids
     assert "log-ticket-other" not in ids
@@ -215,6 +225,8 @@ def test_global_administrator_sees_every_activity_row(monkeypatch):
 
     ids = [entry["id"] for entry in result["recent_activity"]]
     assert ids == [
+        "log-contract-b",
+        "log-contract-a",
         "log-login-failed",
         "log-sync-failed",
         "log-remote-connected",
@@ -225,8 +237,6 @@ def test_global_administrator_sees_every_activity_row(monkeypatch):
         "log-a",
         "log-client-entity",
         "log-ticket",
-        "log-metadata",
-        "log-device-own",
     ]
     # Routine rows must not push real work out of the feed.
     assert HIDDEN_IDS.isdisjoint(ids)
@@ -255,30 +265,69 @@ def test_only_routine_rows_are_hidden_and_failures_stay_visible():
         assert kept not in ROUTINE_ACTIVITY_ACTIONS
 
 
-def test_person_started_contract_billing_sync_stays_visible():
-    """Only a person starts the contract sync, so its row is work, not noise.
+def test_contract_work_reaches_a_technician_who_can_read_the_contract():
+    """Contract billing work names a contract, and the contract proves the client.
 
-    ``log_activity`` writes it with a contract reference and no client, so the
-    routine filter must keep it in the tenant feed.  A restricted technician
-    still misses it: that is attribution, not this filter.
+    ``log_activity`` writes the sync row with a contract reference and no
+    client; a billing inclusion points at its contract in metadata.  A
+    technician who can read that contract sees both; another client's
+    contract, and a contract the caller cannot read, stay hidden.
     """
     from app.services.activity_scope import recent_scoped_activity
 
-    database = SimpleNamespace(activity_logs=_Collection([
-        {
-            "id": "log-recurring-synced",
-            "entity_type": "contract",
-            "entity_id": "contract-1",
-            "action": "recurring_invoice_synced",
-            "metadata": {"recurring_invoice_id": "ri-1"},
-            "created_at": "2026-12-11T09:00:00+00:00",
-        },
-        {"id": "log-signin", "action": "auth.login_success", "created_at": "2026-12-11T09:05:00+00:00"},
-    ]))
+    database = SimpleNamespace(
+        tickets=_Collection([]),
+        devices=_Collection([]),
+        contracts=_Collection([
+            {"id": "contract-a", "client_id": "client-a"},
+            {"id": "contract-b", "client_id": "client-b"},
+        ]),
+        activity_logs=_Collection([
+            {
+                "id": "log-recurring-synced-own",
+                "entity_type": "contract",
+                "entity_id": "contract-a",
+                "action": "recurring_invoice_synced",
+                "metadata": {"recurring_invoice_id": "ri-1"},
+                "created_at": "2026-12-11T09:00:00+00:00",
+            },
+            {
+                "id": "log-line-item-own",
+                "entity_type": "contract_line_item",
+                "entity_id": "line-a",
+                "action": "created",
+                "metadata": {"contract_id": "contract-a", "asset_id": "asset-a"},
+                "created_at": "2026-12-11T08:50:00+00:00",
+            },
+            {
+                "id": "log-line-item-other",
+                "entity_type": "contract_line_item",
+                "entity_id": "line-b",
+                "action": "created",
+                "metadata": {"contract_id": "contract-b"},
+                "created_at": "2026-12-11T08:45:00+00:00",
+            },
+            {
+                "id": "log-recurring-synced-other",
+                "entity_type": "contract",
+                "entity_id": "contract-b",
+                "action": "recurring_invoice_created",
+                "created_at": "2026-12-11T09:10:00+00:00",
+            },
+            {
+                "id": "log-recurring-synced-unreadable",
+                "entity_type": "contract",
+                "entity_id": "contract-missing",
+                "action": "recurring_invoice_synced",
+                "created_at": "2026-12-11T09:20:00+00:00",
+            },
+            {"id": "log-signin", "action": "auth.login_success", "created_at": "2026-12-11T09:25:00+00:00"},
+        ]),
+    )
 
-    rows = asyncio.run(recent_scoped_activity(database, ADMIN, limit=8))
+    rows = asyncio.run(recent_scoped_activity(database, RESTRICTED, limit=8))
 
-    assert [row["id"] for row in rows] == ["log-recurring-synced"]
+    assert [row["id"] for row in rows] == ["log-recurring-synced-own", "log-line-item-own"]
 
 
 def test_unassigned_technician_sees_no_activity(monkeypatch):
